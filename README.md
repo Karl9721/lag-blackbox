@@ -1,0 +1,55 @@
+# lag-blackbox
+
+A black box recorder for a Linux desktop. When the computer stutters, press a key and it tells you why.
+
+![The report window: an orange recorder with a paper strip of graphs](window.png)
+
+The picture shows made-up data. Red marks the seconds when something was wrong. Move the mouse over the paper to see any second of the last five minutes and which programs were busy then.
+
+It measures once a second and keeps the last five minutes in memory. Nothing is written to disk until you press the key, and nothing is ever sent anywhere. On a 2015 laptop the recorder used about 13 MB of memory and 2 % of one CPU core.
+
+## Install
+
+Needs Python 3.8 or newer and systemd. The window needs GTK 4 with PyGObject and pycairo (Arch: `gtk4 python-gobject python-cairo`); without them you get a notification through `notify-send`. No root.
+
+```sh
+install -Dm755 lag_blackbox.py ~/.local/bin/lag-blackbox
+install -Dm644 lag-blackbox.service ~/.config/systemd/user/lag-blackbox.service
+systemctl --user daemon-reload
+systemctl --user enable --now lag-blackbox
+```
+
+Then bind a key to `lag-blackbox mark`. In niri:
+
+```kdl
+Mod+G { spawn-sh "~/.local/bin/lag-blackbox mark"; }
+```
+
+## Use
+
+| Command | What it does |
+|---|---|
+| `lag-blackbox mark` | save a report and open it |
+| `lag-blackbox window` | open the newest report; add a number for an older one |
+| `lag-blackbox` | the newest report as text in the terminal |
+| `lag-blackbox list` | list all reports |
+| `lag-blackbox show 3` | report 3 from the list as text |
+
+Reports are in `~/.local/state/lag-blackbox`. They contain the names of running programs, so look before you share one. Old reports are not deleted automatically.
+
+## Limits
+
+- It measures once a second, so it cannot see a hitch of a single frame.
+- It does not measure GPU load. If the GPU is the limit, it finds nothing.
+- The limits behind the verdict are estimates. The graphs show the measurements themselves.
+- Memory and disk waiting need a kernel with PSI (`/proc/pressure`). The exact heat counter is Intel only; elsewhere heat is judged from temperature and clock speed.
+
+## Test
+
+```sh
+python3 test_lag_blackbox.py
+```
+
+## License
+
+MIT

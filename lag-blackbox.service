@@ -1,0 +1,9 @@
+[Unit]
+Description=Black box recorder for a desktop that stutters
+
+[Service]
+ExecStart=%h/.local/bin/lag-blackbox run
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
