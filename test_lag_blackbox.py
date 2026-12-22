@@ -1,7 +1,10 @@
 """Run: python3 test_lag_blackbox.py"""
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
+import time
 
 import lag_blackbox as m
 
@@ -46,6 +49,23 @@ assert recorder.sample() is None
 real = recorder.sample()
 assert 0 <= real["cpu"] <= 100 and real["free"] > 0 and real["ram"]
 m.verdict([real])
+
+with tempfile.TemporaryDirectory() as folder:   # recorder and key press, with no other program to help (empty PATH)
+    def start(word, how):
+        return how([sys.executable, m.__file__, word], env={"XDG_STATE_HOME": folder, "HOME": folder, "PATH": ""},
+                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    assert "not recording" in start("mark", subprocess.run).stdout
+    recorder = start("run", subprocess.Popen)
+    try:
+        time.sleep(2.5)
+        assert "already running" in start("run", subprocess.run).stderr
+        done = start("mark", subprocess.run)
+        assert done.returncode == 0 and len(os.listdir(os.path.join(folder, "lag-blackbox"))) == 2, done
+    finally:
+        recorder.kill()
+        recorder.communicate()
+    assert "not recording" in start("mark", subprocess.run).stdout   # a dead recorder's number is not used
 
 if shutil.which("niri"):
     with tempfile.TemporaryDirectory() as folder:

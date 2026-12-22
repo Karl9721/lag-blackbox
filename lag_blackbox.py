@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """lag-blackbox: a black box recorder for a Linux desktop that stutters.
 
-  lag-blackbox run        record (started by the systemd user service)
+  lag-blackbox run        record (start it with your session)
   lag-blackbox mark       save the last minutes and open the report (bind a key to this)
   lag-blackbox window [N] open the newest report, or number N from the list
   lag-blackbox [show N]   the same as text in the terminal
   lag-blackbox list       list saved reports
   lag-blackbox key [KEY]  show or change the key in niri, for example: lag-blackbox key Mod+Shift+G
 """
+import fcntl
 import glob
 import os
 import re
@@ -125,8 +126,29 @@ class Recorder:
         }
 
 
+def lock_file():
+    """The recorder keeps this file locked while it runs; its process number is inside."""
+    os.makedirs(STATE, mode=0o700, exist_ok=True)
+    return open(os.path.join(STATE, "recorder.lock"), "a+")
+
+
+def locked(file, how):
+    try:
+        fcntl.flock(file, how | fcntl.LOCK_NB)
+        return False
+    except BlockingIOError:
+        return True
+
+
 def run():
     signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGUSR1])
+    lock = lock_file()   # stays open, and so locked, until the recorder ends
+    if locked(lock, fcntl.LOCK_EX):
+        print("The recorder is already running.", file=sys.stderr)
+        return 1
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
     recorder, samples = Recorder(), deque(maxlen=KEEP)
     due = time.monotonic()
     while True:
@@ -410,7 +432,7 @@ def window(path):
     gi.require_version("Gtk", "4.0")
     gi.require_version("Gdk", "4.0")
     from gi.repository import Gdk, Gio, Gtk
-    if not Gtk.init_check():
+    if not Gdk.Display.get_default():   # init_check() can say yes even without one
         raise ImportError("no display")
     view = {"path": path, "samples": [], "cursor": None, "shown": 1.0, "start": None,
             "hint": HINT, "asking": False}
@@ -523,23 +545,23 @@ def present(path):
 
 
 def mark():
-    import subprocess
-
     def newest():
         return [(p, os.stat(p).st_mtime_ns) for p in reports()[:1]]
 
     before = newest()
-    done = subprocess.run(["systemctl", "--user", "kill", "--kill-whom=main", "-s", "USR1", "lag-blackbox.service"],
-                          capture_output=True, text=True)
-    if done.returncode:
-        notify("lag-blackbox is not running", done.stderr.strip())
-        return 1
+    with lock_file() as lock:
+        lock.seek(0)
+        pid = lock.read()
+        if not locked(lock, fcntl.LOCK_SH) or not pid:
+            notify("lag-blackbox is not recording", "Start it with: lag-blackbox run")
+            return 1
+        os.kill(int(pid), signal.SIGUSR1)
     until = time.monotonic() + 10   # long, because the computer may be stuttering right now
     while time.monotonic() < until:
         if (now := newest()) != before:
             return present(now[0][0])
         time.sleep(0.05)
-    notify("The report was not saved", "journalctl --user -u lag-blackbox")
+    notify("The report was not saved", "Is the disk full? See what lag-blackbox run prints.")
     return 1
 
 
@@ -627,7 +649,7 @@ def change_key(config, key=None):
 
 def main(args):
     if args == ["run"]:
-        run()
+        return run()
     elif args == ["mark"]:
         return mark()
     elif args[:1] == ["key"] and len(args) <= 2:

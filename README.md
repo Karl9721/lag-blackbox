@@ -10,14 +10,29 @@ It measures once a second and keeps the last five minutes in memory. Nothing is 
 
 ## Install
 
-Needs Python 3.8 or newer and systemd. The window needs GTK 4 with PyGObject and pycairo (Arch: `gtk4 python-gobject python-cairo`); without them you get a notification through `notify-send`. No root.
+Needs Linux and Python 3.8 or newer. The window needs GTK 4 with PyGObject and pycairo (Arch: `gtk4 python-gobject python-cairo`); without them you get a notification through `notify-send`. No root.
 
 ```sh
 install -Dm755 lag_blackbox.py ~/.local/bin/lag-blackbox
+```
+
+Then let the recorder start with your session.
+
+With systemd:
+
+```sh
 install -Dm644 lag-blackbox.service ~/.config/systemd/user/lag-blackbox.service
 systemctl --user daemon-reload
 systemctl --user enable --now lag-blackbox
 ```
+
+Without systemd, add it to the autostart of your desktop. In the niri config (use your own home folder):
+
+```kdl
+spawn-at-startup "/home/you/.local/bin/lag-blackbox" "run"
+```
+
+In Hyprland: `exec-once = ~/.local/bin/lag-blackbox run`. In Sway: `exec ~/.local/bin/lag-blackbox run`.
 
 Then choose a key. In niri:
 
