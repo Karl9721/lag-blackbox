@@ -1,4 +1,8 @@
 """Run: python3 test_lag_blackbox.py"""
+import os
+import shutil
+import tempfile
+
 import lag_blackbox as m
 
 CALM = dict(gap=1.0, temp=60, mhz=2700, max_mhz=2700, cpu=20, throttle=0, wait_cpu=0, wait_mem=0, wait_io=0,
@@ -38,4 +42,20 @@ assert recorder.sample() is None
 real = recorder.sample()
 assert 0 <= real["cpu"] <= 100 and real["free"] > 0 and real["ram"]
 m.verdict([real])
+
+if shutil.which("niri"):
+    with tempfile.TemporaryDirectory() as folder:
+        config, keys = os.path.join(folder, "config.kdl"), os.path.join(folder, "keys.kdl")
+        start = 'binds {\n    Mod+B { spawn "browser"; }\n    // Mod+C { spawn "old"; }\n}\n'
+        for path, text in ((config, 'include "./keys.kdl"\n'), (keys, start)):
+            with open(path, "w") as f:
+                f.write(text)
+        assert m.change_key(config, "Super+b") == 1 and m.read(keys) == start      # taken
+        assert m.change_key(config, "Mod+Nonsense") == 1 and m.read(keys) == start  # niri refuses
+        assert m.change_key(config, 'F9 { quit; }') == 1 and m.read(keys) == start
+        assert m.change_key(config, "Mod+F9") == 0 and "    Mod+F9 { spawn" in m.read(keys)
+        assert m.change_key(config, "Mod+C") == 0                                   # only a comment had it
+        assert "F9" not in m.read(keys) and m.read(keys).count('"mark"') == 1
+else:
+    print("niri not found, key test skipped")
 print("ok")

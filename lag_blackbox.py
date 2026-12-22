@@ -6,9 +6,11 @@
   lag-blackbox window [N] open the newest report, or number N from the list
   lag-blackbox [show N]   the same as text in the terminal
   lag-blackbox list       list saved reports
+  lag-blackbox key [KEY]  show or change the key in niri, for example: lag-blackbox key Mod+F9
 """
 import glob
 import os
+import re
 import signal
 import sys
 import time
@@ -495,11 +497,90 @@ def mark():
     return 1
 
 
+# ---- the key (Wayland leaves keys to the compositor, so this edits the niri config) ----
+
+BIND = re.compile(r'^(\s*)([A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*)(\s[^{}]*\{.*)$')
+
+
+def same_key(key):
+    other = {"super": "mod", "win": "mod", "control": "ctrl"}
+    return frozenset(other.get(part, part) for part in key.lower().split("+"))
+
+
+def niri_files(path):
+    """The config and everything it includes."""
+    files, todo = [], [path]
+    while todo:
+        path = os.path.realpath(todo.pop())
+        if path in files or not os.path.isfile(path):
+            continue
+        files.append(path)
+        for name in re.findall(r'^\s*include\s+(?:optional=true\s+)?"([^"]+)"', read(path), re.M):
+            todo.append(os.path.join(os.path.dirname(path), os.path.expanduser(name)))
+    return files
+
+
+def change_key(config, key=None):
+    """Show the key (key=None) or change it. Returns the exit code."""
+    import subprocess
+    texts = {path: read(path) for path in niri_files(config)}
+    if not texts:
+        print(f"No niri config at {config}. In another compositor, bind a key to: lag-blackbox mark")
+        return 1
+    ours, taken = None, None
+    for path, text in texts.items():
+        for i, line in enumerate(text.split("\n")):
+            if not (m := BIND.match(line)):
+                continue
+            if re.search(r'lag[-_]blackbox(\.py)?"?\s+"?mark\b', line):
+                ours = (path, i, m)
+            elif key and same_key(m[2]) == same_key(key):
+                taken = line.strip()
+    if key is None:
+        print(ours[2][2] if ours else "No key yet. Set one with: lag-blackbox key Mod+F9")
+        return 0
+    if not re.fullmatch(r"[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*", key):
+        print("Write the key like this: Mod+F9 or Mod+Shift+B")
+        return 1
+    if taken:
+        print(f"{key} is already used: {taken}")
+        return 1
+    if ours:
+        path, i, m = ours
+        lines = texts[path].split("\n")
+        lines[i] = m[1] + key + m[3]
+    else:
+        path, i = next(((p, i) for p, t in texts.items() for i, line in enumerate(t.split("\n"))
+                        if re.match(r"\s*binds\s*\{\s*$", line)), (None, 0))
+        if not path:
+            print("No binds section found in the niri config.")
+            return 1
+        lines = texts[path].split("\n")
+        lines.insert(i + 1, f'    {key} {{ spawn "{os.path.abspath(__file__)}" "mark"; }}')
+    with open(path, "w") as f:
+        f.write("\n".join(lines))
+    try:
+        check = subprocess.run(["niri", "validate", "-c", config], capture_output=True, text=True)
+        problem = check.stderr.strip() if check.returncode else ""
+    except OSError as e:
+        problem = str(e)
+    if problem:
+        with open(path, "w") as f:
+            f.write(texts[path])
+        print(f"niri did not accept {key}, so nothing was changed.\n{problem}")
+        return 1
+    print(f"{key} now opens the report.")
+    return 0
+
+
 def main(args):
     if args == ["run"]:
         run()
     elif args == ["mark"]:
         return mark()
+    elif args[:1] == ["key"] and len(args) <= 2:
+        home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        return change_key(os.environ.get("NIRI_CONFIG") or os.path.join(home, "niri", "config.kdl"), *args[1:])
     elif args == ["list"]:
         for i, path in enumerate(reports(), 1):
             print(f"{i:>3}  {os.path.basename(path)[:-5].replace('_', ' ')}  {printable(verdict(load(path))[0])}")

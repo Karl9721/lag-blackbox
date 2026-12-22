@@ -19,11 +19,15 @@ systemctl --user daemon-reload
 systemctl --user enable --now lag-blackbox
 ```
 
-Then bind a key to `lag-blackbox mark`. In niri:
+Then choose a key. In niri:
 
-```kdl
-Mod+G { spawn-sh "~/.local/bin/lag-blackbox mark"; }
+```sh
+lag-blackbox key Mod+F9
 ```
+
+Run it again with another key to change it. It edits your niri config, refuses a key that is already used there, and undoes the change if niri does not accept it.
+
+In another compositor, bind a key to `lag-blackbox mark` in its own settings.
 
 ## Use
 
@@ -33,6 +37,7 @@ Mod+G { spawn-sh "~/.local/bin/lag-blackbox mark"; }
 | `lag-blackbox window` | open the newest report; add a number for an older one |
 | `lag-blackbox` | the newest report as text in the terminal |
 | `lag-blackbox list` | list all reports |
+| `lag-blackbox key` | show the key in niri; add a key to change it |
 | `lag-blackbox show 3` | report 3 from the list as text |
 
 Reports are in `~/.local/state/lag-blackbox`. They contain the names of running programs, so look before you share one. Old reports are not deleted automatically.
