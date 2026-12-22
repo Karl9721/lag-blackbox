@@ -6,7 +6,7 @@
   lag-blackbox window [N] open the newest report, or number N from the list
   lag-blackbox [show N]   the same as text in the terminal
   lag-blackbox list       list saved reports
-  lag-blackbox key [KEY]  show or change the key in niri, for example: lag-blackbox key Mod+Shift+G
+  lag-blackbox key [KEY]  show or change the key (niri, Hyprland, Sway), for example: lag-blackbox key Mod+Shift+G
 """
 import fcntl
 import glob
@@ -473,7 +473,7 @@ def window(path):
             surface.inhibit_system_shortcuts(None)
         else:
             surface.restore_system_shortcuts()
-        ok, now = change_key(niri_config())
+        ok, now = change_key()
         button.set_label("Press the new keys" if asking else f"Change key ({now})" if ok else "Set a key")
         area.queue_draw()
 
@@ -487,7 +487,7 @@ def window(path):
                 ask(False)
             elif new := combination(name, *(bool(state & m) for m in (
                     held.CONTROL_MASK, held.ALT_MASK, held.SHIFT_MASK, held.SUPER_MASK))):
-                ask(False, change_key(niri_config(), new)[1].split("\n")[0])
+                ask(False, change_key(new)[1].split("\n")[0])
             else:
                 view["hint"] = "That key is needed for typing. Hold Mod (the Windows key), Ctrl or Alt with it. Esc cancels."
                 area.queue_draw()
@@ -512,7 +512,7 @@ def window(path):
                                    button:focus-visible {{ outline: 2px solid {PAPER}; }}""".encode())
             Gtk.StyleContext.add_provider_for_display(area.get_display(), css, 800)
             over = Gtk.Overlay(child=area)
-            if os.path.isfile(niri_config()):
+            if key_changer():
                 over.add_overlay(button)
             win = Gtk.ApplicationWindow(application=app, title="lag-blackbox", resizable=False, decorated=False, child=over)
             keys, mouse = Gtk.EventControllerKey(), Gtk.EventControllerMotion()
@@ -565,13 +565,13 @@ def mark():
     return 1
 
 
-# ---- the key (Wayland leaves keys to the compositor, so this edits the niri config) ----
+# ---- the key (Wayland leaves keys to the compositor, so this edits its config) ----
 
 BIND = re.compile(r'^(\s*)([A-Za-z0-9_]+(?:\+[A-Za-z0-9_]+)*)(\s[^{}]*\{.*)$')
 
 
 def same_key(key):
-    other = {"super": "mod", "win": "mod", "control": "ctrl"}
+    other = {"super": "mod", "win": "mod", "logo": "mod", "mod4": "mod", "control": "ctrl", "mod1": "alt"}
     return frozenset(other.get(part, part) for part in key.lower().split("+"))
 
 
@@ -589,20 +589,230 @@ def niri_files(path):
 
 
 def niri_config():
-    home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-    return os.environ.get("NIRI_CONFIG") or os.path.join(home, "niri", "config.kdl")
+    return os.environ.get("NIRI_CONFIG") or config_dir("niri", "config.kdl")
 
 
 def combination(name, ctrl, alt, shift, mod):
-    """A pressed key in niri's words, or None if it would get in the way of normal typing."""
+    """A pressed key as "Mod+Shift+G", or None if it would get in the way of normal typing."""
     if not (ctrl or alt or mod or re.fullmatch(r"F\d+|XF86\w+|Pause|Print|Scroll_Lock", name)):
         return None
     held = [word for word, down in (("Mod", mod), ("Ctrl", ctrl), ("Alt", alt), ("Shift", shift)) if down]
     return "+".join(held + [name.upper() if len(name) == 1 else name])
 
 
-def change_key(config, key=None):
+def change_key(key=None):
     """Find the key (key=None) or change it. Returns (worked, the key or a message)."""
+    change = key_changer()
+    if not change:
+        return False, "Set the key in your desktop's own settings. The command is: lag-blackbox mark"
+    if key and not re.fullmatch(r"[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*", key):
+        return False, "Write the key like this: Mod+Shift+G"
+    try:
+        return change(key)
+    except (OSError, ValueError, KeyError) as e:   # a read-only config, or no answer from the compositor
+        return False, f"The key was not changed: {e}"
+
+
+def spell(key, words):
+    """Split "Mod+Shift+G" into the compositor's own words for the held keys, and the last key."""
+    *held, letter = key.split("+")
+    held = same_key("+".join(held)) if held else frozenset()
+    if unknown := held - {"mod", "ctrl", "alt", "shift"}:
+        raise ValueError(f"{', '.join(unknown)} is not Mod, Ctrl, Alt or Shift")
+    return [word for name, word in zip(("mod", "ctrl", "alt", "shift"), words) if name in held], letter
+
+
+def key_changer():
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        return change_hyprland
+    if os.environ.get("SWAYSOCK"):
+        return change_sway
+    if os.path.isfile(niri_config()):
+        return lambda key: change_niri(niri_config(), key)
+    return None
+
+
+def output(*command):
+    import subprocess
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        raise OSError(f"{command[0]} did not answer") from None
+    return done.returncode == 0, (done.stdout + done.stderr).strip()
+
+
+def config_dir(*names):
+    return os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), *names)
+
+
+def own_file(main, name, comment, include, line, accepted):
+    """Keep our key in a small file of its own, included from the main config.
+
+    accepted() makes the compositor load it and returns what went wrong; then everything is put back."""
+    path = os.path.join(os.path.dirname(main), name)
+    before, size = None, os.path.getsize(main)
+    if os.path.exists(path):
+        with open(path, "rb") as f:
+            before = f.read()
+    text = read(main)
+    try:
+        with open(path, "w") as f:
+            f.write(f"{comment} Written by lag-blackbox\n{line}\n")
+        if include not in text.split("\n"):
+            with open(main, "a") as f:
+                f.write(("" if text.endswith("\n") or not text else "\n") + include + "\n")
+        problem = accepted()
+    except Exception as e:   # whatever went wrong, the user's config must be put back
+        problem = str(e) or repr(e)
+    if problem:
+        os.truncate(main, size)   # we only ever add to the end
+        if before is not None:
+            with open(path, "wb") as f:
+                f.write(before)
+        elif os.path.exists(path):
+            os.remove(path)
+        try:
+            accepted()   # load the old state again
+        except (OSError, ValueError):
+            pass
+    return problem
+
+
+def by_hand(path, text):
+    """A line the user wrote for us. We leave it alone, and two keys would only confuse."""
+    if re.search(r"^(?!\s*(#|--)).*lag[-_]blackbox(\.py)?\W+mark\b", text, re.M):
+        return f"The key is set by hand in {path}. Change it there, or delete that line and try again."
+    return None
+
+
+def change_hyprland(key):
+    import json
+    import shlex
+    main = os.environ.get("HYPRLAND_CONFIG") or next(
+        (p for p in (config_dir("hypr", "hyprland.lua"), config_dir("hypr", "hyprland.conf")) if os.path.isfile(p)), "")
+    if not os.path.isfile(main):
+        return False, "The Hyprland config was not found."
+    lua = main.endswith(".lua")
+    name = "lag-blackbox.lua" if lua else "lag-blackbox.conf"
+    own = read(os.path.join(os.path.dirname(main), name))
+    found = re.search(r'^hl\.bind\("([^"]+)"', own, re.M) if lua else re.search(r"^bind = ([^,]*, [^,]+),", own, re.M)
+    names = {"SUPER": "Mod", "CTRL": "Ctrl", "ALT": "Alt", "SHIFT": "Shift"}
+    now = "+".join(names.get(w, w) for w in re.split(r"[\s+,]+", found[1].strip(" ,"))) if found else None
+    if key is None:
+        return bool(now), now or "No key yet. Set one with: lag-blackbox key Mod+Shift+G"
+    folder = os.path.dirname(main)
+    for path in glob.glob(os.path.join(glob.escape(folder), "**", "*" + os.path.splitext(main)[1]), recursive=True):
+        if path != os.path.join(folder, name) and (problem := by_hand(path, read(path))):
+            return False, problem
+    held, letter = spell(key, ("SUPER", "CTRL", "ALT", "SHIFT"))
+    mask = sum({"SHIFT": 1, "CTRL": 4, "ALT": 8, "SUPER": 64}[h] for h in held)
+
+    def bound():
+        ok, said = output("hyprctl", "binds", "-j")
+        if not ok or not said.startswith("["):
+            raise OSError(said or "Hyprland did not answer")
+        return any(b["modmask"] == mask and b["key"].lower() == letter.lower() and not b["submap"]
+                   for b in json.loads(said))
+
+    if bound() and not (now and same_key(now) == same_key(key)):
+        return False, f"{key} is already used in Hyprland."
+    command = shlex.quote(os.path.abspath(__file__)) + " mark"
+
+    def accepted():
+        output("hyprctl", "reload")
+        for _ in range(20):
+            if bound():
+                return ""
+            time.sleep(0.1)
+        return output("hyprctl", "configerrors")[1] or "the key did not appear"
+
+    if lua:
+        problem = own_file(main, name, "--", 'pcall(require, "lag-blackbox")',
+                           f'hl.bind("{" + ".join(held + [letter])}", hl.dsp.exec_cmd({json.dumps(command)}))', accepted)
+    else:
+        problem = own_file(main, name, "#", "source = ./lag-blackbox.conf",
+                           f"bind = {' '.join(held)}, {letter}, exec, {command}", accepted)
+    if problem:
+        return False, f"Hyprland did not accept {key}, so nothing was changed.\n{problem}"
+    return True, f"{key} now opens the report."
+
+
+def sway_lines(path, values, seen):
+    """(file, words) of every line outside `mode` blocks, with $variables filled in and includes followed."""
+    if os.path.realpath(path) in seen:
+        return
+    seen.add(os.path.realpath(path))
+    blocks = []
+    for line in read(path).replace("\\\n", " ").split("\n"):
+        start, rest = re.match(r"(\s*set\s+\S+)?(.*)", line).groups()   # the name being set stays as it is
+        for name in sorted(values, key=len, reverse=True):
+            rest = rest.replace(name, values[name])
+        words = ((start or "") + rest).split()
+        if not words or words[0].startswith("#"):
+            continue
+        if words[-1] == "{":
+            blocks.append(words[0])
+        elif words[0] == "}":
+            del blocks[-1:]
+        elif "mode" in blocks:
+            continue
+        elif words[0] == "set" and len(words) > 2:
+            values[words[1]] = " ".join(words[2:]).strip("\"'")
+        elif words[0] == "include":
+            if "$(" in line or "`" in line:
+                yield path, ["unchecked"]   # Sway would run a command here; we do not
+                continue
+            pattern = os.path.expandvars(os.path.expanduser(" ".join(words[1:]).strip("\"'")))
+            for file in sorted(glob.glob(os.path.join(os.path.dirname(path), pattern))):
+                yield from sway_lines(file, values, seen)
+        else:
+            yield path, blocks[-1:] + words if blocks else words
+
+
+def change_sway(key):
+    import json
+    import shlex
+    main = json.loads(output("swaymsg", "-t", "get_version", "-r")[1]).get("loaded_config_file_name") or config_dir("sway", "config")
+    own, now, taken, hand = os.path.join(os.path.dirname(main), "lag-blackbox.conf"), None, None, None
+    note = ""
+    for path, words in sway_lines(main, {}, set()):
+        words = [w for w in words if not w.startswith("--")]
+        if words[0] == "unchecked":
+            note = f"\nCould not check whether an include with a command in {path} uses it too."
+        if words[0] != "bindsym" or len(words) < 3:
+            continue
+        if os.path.realpath(path) == os.path.realpath(own):
+            now = "+".join({"Mod4": "Mod", "Mod1": "Alt"}.get(w, w.upper() if len(w) == 1 else w) for w in words[1].split("+"))
+            continue
+        hand = hand or by_hand(path, " ".join(words))
+        if key and same_key(words[1]) == same_key(key):
+            taken = " ".join(words)
+    if key is None:
+        return bool(now), now or "No key yet. Set one with: lag-blackbox key Mod+Shift+G"
+    if hand or taken:
+        return False, hand or f"{key} is already used: {taken}"
+    if not os.access(main, os.W_OK):
+        return False, f"{main} cannot be changed. Copy it to {config_dir('sway', 'config')}, log in again and retry."
+    held, letter = spell(key, ("Mod4", "Ctrl", "Mod1", "Shift"))
+    combo = "+".join(held + [letter.lower() if len(letter) == 1 else letter])
+
+    def accepted():
+        # reload does not report mistakes in included files, so our own file is checked by itself first
+        if os.path.isfile(own):
+            ok, said = output("env", "WLR_BACKENDS=headless", "sway", "-C", "-c", own)
+            if not ok:
+                return said or "the key is not valid"
+        ok, said = output("swaymsg", "reload")
+        return "" if ok else said or "reload failed"
+
+    problem = own_file(main, "lag-blackbox.conf", "#", "include lag-blackbox.conf",
+                       f"bindsym {combo} exec {shlex.quote(os.path.abspath(__file__))} mark", accepted)
+    if problem:
+        return False, f"Sway did not accept {key}, so nothing was changed.\n{problem}"
+    return True, f"{key} now opens the report." + note
+
+
+def change_niri(config, key=None):
     import subprocess
     texts = {path: read(path) for path in niri_files(config)}
     if not texts:
@@ -653,7 +863,7 @@ def main(args):
     elif args == ["mark"]:
         return mark()
     elif args[:1] == ["key"] and len(args) <= 2:
-        ok, message = change_key(niri_config(), *args[1:])
+        ok, message = change_key(*args[1:])
         print(message)
         return 0 if ok else 1
     elif args == ["list"]:

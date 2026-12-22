@@ -67,6 +67,37 @@ with tempfile.TemporaryDirectory() as folder:   # recorder and key press, with n
         recorder.communicate()
     assert "not recording" in start("mark", subprocess.run).stdout   # a dead recorder's number is not used
 
+with tempfile.TemporaryDirectory() as folder:   # Sway and Hyprland keys, with the compositor itself played by this test
+    def put(name, text):
+        with open(os.path.join(folder, name), "w", newline="") as f:
+            f.write(text)
+        return os.path.join(folder, name)
+
+    main = put("config", 'set $hyper "Mod4"\nset $ws $hyper+Shift\ninclude keys\nmode "resize" {\nbindsym $ws+h kill\n}\r\nend')
+    put("keys", "bindsym --release $ws+b kill\n")
+    lines = [w for _, w in m.sway_lines(main, {}, set())]
+    assert ["bindsym", "--release", "Mod4+Shift+b", "kill"] in lines and not any("Mod4+Shift+h" in w for w in lines)
+
+    def fail():
+        raise RuntimeError("no answer")
+    start = open(main, "rb").read()
+    calls = iter([fail, lambda: ""])   # fails while loading the new key, works when the old state is loaded again
+    assert m.own_file(main, "own", "#", "include own", "x", lambda: next(calls)()) == "no answer"
+    assert open(main, "rb").read() == start and not os.path.exists(os.path.join(folder, "own"))
+    assert m.own_file(main, "own", "#", "include own", "first", lambda: "") == ""
+    after = open(main, "rb").read()
+    assert after == start + b"\ninclude own\n"
+    assert m.own_file(main, "own", "#", "include own", "second", lambda: "refused") == "refused"
+    assert open(main, "rb").read() == after and "first" in m.read(os.path.join(folder, "own"))
+    assert m.by_hand("x", "bind = SUPER, F9, exec, ~/bin/lag-blackbox mark") and not m.by_hand("x", "# lag-blackbox mark")
+
+assert m.spell("Super+Shift+g", ("SUPER", "CTRL", "ALT", "SHIFT")) == (["SUPER", "SHIFT"], "g")
+try:
+    m.spell("Shfit+g", ("SUPER", "CTRL", "ALT", "SHIFT"))
+    raise SystemExit("a wrong name was accepted")
+except ValueError:
+    pass
+
 if shutil.which("niri"):
     with tempfile.TemporaryDirectory() as folder:
         config, keys = os.path.join(folder, "config.kdl"), os.path.join(folder, "keys.kdl")
@@ -74,11 +105,11 @@ if shutil.which("niri"):
         for path, text in ((config, 'include "./keys.kdl"\n'), (keys, start)):
             with open(path, "w") as f:
                 f.write(text)
-        assert not m.change_key(config, "Super+b")[0] and m.read(keys) == start      # taken
-        assert not m.change_key(config, "Mod+Nonsense")[0] and m.read(keys) == start  # niri refuses
-        assert not m.change_key(config, 'F9 { quit; }')[0] and m.read(keys) == start
-        assert m.change_key(config, "Mod+F9")[0] and "    Mod+F9 { spawn" in m.read(keys)
-        assert m.change_key(config, "Mod+C")[0]                                   # only a comment had it
+        assert not m.change_niri(config, "Super+b")[0] and m.read(keys) == start      # taken
+        assert not m.change_niri(config, "Mod+Nonsense")[0] and m.read(keys) == start  # niri refuses
+        assert not m.change_niri(config, 'F9 { quit; }')[0] and m.read(keys) == start
+        assert m.change_niri(config, "Mod+F9")[0] and "    Mod+F9 { spawn" in m.read(keys)
+        assert m.change_niri(config, "Mod+C")[0]                                   # only a comment had it
         assert "F9" not in m.read(keys) and m.read(keys).count('"mark"') == 1
 else:
     print("niri not found, key test skipped")

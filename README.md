@@ -34,15 +34,21 @@ spawn-at-startup "/home/you/.local/bin/lag-blackbox" "run"
 
 In Hyprland: `exec-once = ~/.local/bin/lag-blackbox run`. In Sway: `exec ~/.local/bin/lag-blackbox run`.
 
-Then choose a key. In niri:
+Then choose a key. In niri, Hyprland and Sway:
 
 ```sh
 lag-blackbox key Mod+Shift+G
 ```
 
-To change it later, click "Change key" in the report window and press the new keys, or run the command again. It edits your niri config, refuses a key that is already used there, and undoes the change if niri does not accept it.
+`Mod` is the Windows key. To change the key later, click "Change key" in the report window and press the new keys, or run the command again. A key that is already used in the compositor is refused, and if the compositor does not accept the new key, your config is put back as it was.
 
-In another compositor, bind a key to `lag-blackbox mark` in its own settings.
+What it changes:
+
+- niri: one line in your `binds` section.
+- Hyprland: a file `lag-blackbox.lua` (or `lag-blackbox.conf` in old versions) beside your config, and one line at the end of your config that loads it.
+- Sway: the same with `lag-blackbox.conf`.
+
+In another desktop (GNOME, KDE), bind a key to `lag-blackbox mark` in its own settings.
 
 ## Use
 
@@ -52,7 +58,7 @@ In another compositor, bind a key to `lag-blackbox mark` in its own settings.
 | `lag-blackbox window` | open the newest report; add a number for an older one |
 | `lag-blackbox` | the newest report as text in the terminal |
 | `lag-blackbox list` | list all reports |
-| `lag-blackbox key` | show the key in niri; add a key to change it |
+| `lag-blackbox key` | show the key; add a key to change it |
 | `lag-blackbox show 3` | report 3 from the list as text |
 
 Reports are in `~/.local/state/lag-blackbox`. They contain the names of running programs, so look before you share one. Old reports are not deleted automatically.
