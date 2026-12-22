@@ -22,7 +22,7 @@ systemctl --user enable --now lag-blackbox
 Then choose a key. In niri:
 
 ```sh
-lag-blackbox key Mod+F9
+lag-blackbox key Mod+Shift+G
 ```
 
 To change it later, click "Change key" in the report window and press the new keys, or run the command again. It edits your niri config, refuses a key that is already used there, and undoes the change if niri does not accept it.

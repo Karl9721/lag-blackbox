@@ -6,7 +6,7 @@
   lag-blackbox window [N] open the newest report, or number N from the list
   lag-blackbox [show N]   the same as text in the terminal
   lag-blackbox list       list saved reports
-  lag-blackbox key [KEY]  show or change the key in niri, for example: lag-blackbox key Mod+F9
+  lag-blackbox key [KEY]  show or change the key in niri, for example: lag-blackbox key Mod+Shift+G
 """
 import glob
 import os
@@ -595,9 +595,9 @@ def change_key(config, key=None):
             elif key and same_key(m[2]) == same_key(key):
                 taken = line.strip()
     if key is None:
-        return bool(ours), ours[2][2] if ours else "No key yet. Set one with: lag-blackbox key Mod+F9"
+        return bool(ours), ours[2][2] if ours else "No key yet. Set one with: lag-blackbox key Mod+Shift+G"
     if not re.fullmatch(r"[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*", key):
-        return False, "Write the key like this: Mod+F9 or Mod+Shift+B"
+        return False, "Write the key like this: Mod+Shift+G"
     if taken:
         return False, f"{key} is already used: {taken}"
     if ours:
