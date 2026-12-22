@@ -37,6 +37,10 @@ assert m.spark([1, 9, 1, 1], 0, 10, max, 2) == "█▁"
 assert m.spark([None, 5], 0, 10) == " ▅"
 assert m.printable("a\x1b[31m") == "a?[31m"
 
+assert m.combination("b", False, False, True, True) == "Mod+Shift+B"
+assert m.combination("F9", False, False, False, False) == "F9"
+assert m.combination("b", False, False, True, False) is None       # Shift+B is typing
+
 recorder = m.Recorder()
 assert recorder.sample() is None
 real = recorder.sample()
@@ -50,11 +54,11 @@ if shutil.which("niri"):
         for path, text in ((config, 'include "./keys.kdl"\n'), (keys, start)):
             with open(path, "w") as f:
                 f.write(text)
-        assert m.change_key(config, "Super+b") == 1 and m.read(keys) == start      # taken
-        assert m.change_key(config, "Mod+Nonsense") == 1 and m.read(keys) == start  # niri refuses
-        assert m.change_key(config, 'F9 { quit; }') == 1 and m.read(keys) == start
-        assert m.change_key(config, "Mod+F9") == 0 and "    Mod+F9 { spawn" in m.read(keys)
-        assert m.change_key(config, "Mod+C") == 0                                   # only a comment had it
+        assert not m.change_key(config, "Super+b")[0] and m.read(keys) == start      # taken
+        assert not m.change_key(config, "Mod+Nonsense")[0] and m.read(keys) == start  # niri refuses
+        assert not m.change_key(config, 'F9 { quit; }')[0] and m.read(keys) == start
+        assert m.change_key(config, "Mod+F9")[0] and "    Mod+F9 { spawn" in m.read(keys)
+        assert m.change_key(config, "Mod+C")[0]                                   # only a comment had it
         assert "F9" not in m.read(keys) and m.read(keys).count('"mark"') == 1
 else:
     print("niri not found, key test skipped")

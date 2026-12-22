@@ -25,7 +25,7 @@ Then choose a key. In niri:
 lag-blackbox key Mod+F9
 ```
 
-Run it again with another key to change it. It edits your niri config, refuses a key that is already used there, and undoes the change if niri does not accept it.
+To change it later, click "Change key" in the report window and press the new keys, or run the command again. It edits your niri config, refuses a key that is already used there, and undoes the change if niri does not accept it.
 
 In another compositor, bind a key to `lag-blackbox mark` in its own settings.
 

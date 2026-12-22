@@ -284,7 +284,10 @@ LEFT, RIGHT, TOP, LANE = 168, 800, 176, 58   # where the traces are on the paper
 CASE, PAPER, GRID, INK, PEN, ALARM = "#F06A1D", "#E9F0E4", "#BCD2BC", "#18242B", "#1D4E89", "#C8102E"
 
 
-def draw(cr, samples, cursor=None, shown=1.0):
+HINT = "Move the mouse over the paper to look back. Left and right arrows: other reports. Esc closes."
+
+
+def draw(cr, samples, cursor=None, shown=1.0, hint=HINT):
     """Draw a report. cursor: index of the pointed sample; shown: how much of the paper has come out."""
     import gi
     gi.require_version("Pango", "1.0")
@@ -396,9 +399,9 @@ def draw(cr, samples, cursor=None, shown=1.0):
     text(32, bottom + 46, clock, 17, 800)
     busy = ", ".join(f"{name} {value} %" for name, value in at["top"]) or "–"
     ram = ", ".join(f"{name} {value} MB" for name, value in at["ram"]) or "–"
-    text(LEFT, bottom + 44, "CPU: " + busy, 14, 500, width=WIDTH - LEFT - 32)
-    text(LEFT, bottom + 65, "Memory: " + ram, 14, 500, width=WIDTH - LEFT - 32)
-    text(32, bottom + 91, "Move the mouse over the paper to look back. Left and right arrows: other reports. Esc closes.", 13)
+    text(LEFT, bottom + 44, "CPU: " + busy, 14, 500, width=WIDTH - LEFT - 270)
+    text(LEFT, bottom + 65, "Memory: " + ram, 14, 500, width=WIDTH - LEFT - 270)
+    text(32, bottom + 91, hint, 13, width=WIDTH - 64)
 
 
 def window(path):
@@ -409,9 +412,10 @@ def window(path):
     from gi.repository import Gdk, Gio, Gtk
     if not Gtk.init_check():
         raise ImportError("no display")
-    view = {"path": path, "samples": [], "cursor": None, "shown": 1.0, "start": None}
+    view = {"path": path, "samples": [], "cursor": None, "shown": 1.0, "start": None,
+            "hint": HINT, "asking": False}
     area = Gtk.DrawingArea(content_width=WIDTH, content_height=HEIGHT)
-    area.set_draw_func(lambda _, cr, w, h: draw(cr, view["samples"], view["cursor"], view["shown"]))
+    area.set_draw_func(lambda _, cr, w, h: draw(cr, view["samples"], view["cursor"], view["shown"], view["hint"]))
 
     def tick(_, clock):
         view["start"] = view["start"] or clock.get_frame_time()
@@ -437,7 +441,35 @@ def window(path):
         view["cursor"] = None
         area.queue_draw()
 
+    button = Gtk.Button(halign=Gtk.Align.END, valign=Gtk.Align.END, margin_end=32, margin_bottom=38)
+
+    def ask(asking, hint=HINT):
+        """Start or stop waiting for a new key. Meanwhile niri must not act on the keys itself."""
+        view.update(asking=asking, hint=hint)
+        surface = app.get_active_window().get_surface()
+        if asking:
+            surface.inhibit_system_shortcuts(None)
+        else:
+            surface.restore_system_shortcuts()
+        ok, now = change_key(niri_config())
+        button.set_label("Press the new keys" if asking else f"Change key ({now})" if ok else "Set a key")
+        area.queue_draw()
+
     def key(_, value, code, state):
+        if view["asking"]:
+            _, value, *_ = area.get_display().translate_key(code, 0, 0)   # the key without Shift, first layout
+            name, held = Gdk.keyval_name(value) or "", Gdk.ModifierType
+            if re.match(r"(Shift|Control|Alt|Super|Meta|Hyper)_|ISO_|Caps_Lock|Num_Lock", name):
+                return True   # wait for the key itself
+            if name == "Escape":
+                ask(False)
+            elif new := combination(name, *(bool(state & m) for m in (
+                    held.CONTROL_MASK, held.ALT_MASK, held.SHIFT_MASK, held.SUPER_MASK))):
+                ask(False, change_key(niri_config(), new)[1].split("\n")[0])
+            else:
+                view["hint"] = "That key is needed for typing. Hold Mod (the Windows key), Ctrl or Alt with it. Esc cancels."
+                area.queue_draw()
+            return True
         if value == Gdk.KEY_Escape:
             app.quit()
         elif value in (Gdk.KEY_Left, Gdk.KEY_Right):
@@ -451,15 +483,29 @@ def window(path):
 
     def opened(_, files, count, hint):
         if not app.get_active_window():
-            win = Gtk.ApplicationWindow(application=app, title="lag-blackbox", resizable=False, decorated=False, child=area)
+            css = Gtk.CssProvider()
+            css.load_from_data(f"""button {{ background: {INK}; color: {PAPER}; border: none; box-shadow: none;
+                                   border-radius: 4px; padding: 7px 14px; font-weight: 600; }}
+                                   button:hover {{ background: #000000; }}
+                                   button:focus-visible {{ outline: 2px solid {PAPER}; }}""".encode())
+            Gtk.StyleContext.add_provider_for_display(area.get_display(), css, 800)
+            over = Gtk.Overlay(child=area)
+            if os.path.isfile(niri_config()):
+                over.add_overlay(button)
+            win = Gtk.ApplicationWindow(application=app, title="lag-blackbox", resizable=False, decorated=False, child=over)
             keys, mouse = Gtk.EventControllerKey(), Gtk.EventControllerMotion()
+            keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)   # before the button sees them
             keys.connect("key-pressed", key)
+            button.connect("clicked", lambda _: ask(
+                not view["asking"], "Hold Mod (the Windows key), Ctrl or Alt and press a key. Esc cancels."
+                if not view["asking"] else HINT))
             mouse.connect("motion", moved)
             mouse.connect("leave", left)
             win.add_controller(keys)
             area.add_controller(mouse)
         put(files[0].get_path(), True)
         app.get_active_window().present()
+        ask(False)
 
     # one window: a second key press shows its report in the window that is already open
     app = Gtk.Application(application_id="io.github.karl9721.LagBlackbox", flags=Gio.ApplicationFlags.HANDLES_OPEN)
@@ -520,13 +566,25 @@ def niri_files(path):
     return files
 
 
+def niri_config():
+    home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.environ.get("NIRI_CONFIG") or os.path.join(home, "niri", "config.kdl")
+
+
+def combination(name, ctrl, alt, shift, mod):
+    """A pressed key in niri's words, or None if it would get in the way of normal typing."""
+    if not (ctrl or alt or mod or re.fullmatch(r"F\d+|XF86\w+|Pause|Print|Scroll_Lock", name)):
+        return None
+    held = [word for word, down in (("Mod", mod), ("Ctrl", ctrl), ("Alt", alt), ("Shift", shift)) if down]
+    return "+".join(held + [name.upper() if len(name) == 1 else name])
+
+
 def change_key(config, key=None):
-    """Show the key (key=None) or change it. Returns the exit code."""
+    """Find the key (key=None) or change it. Returns (worked, the key or a message)."""
     import subprocess
     texts = {path: read(path) for path in niri_files(config)}
     if not texts:
-        print(f"No niri config at {config}. In another compositor, bind a key to: lag-blackbox mark")
-        return 1
+        return False, f"No niri config at {config}. In another compositor, bind a key to: lag-blackbox mark"
     ours, taken = None, None
     for path, text in texts.items():
         for i, line in enumerate(text.split("\n")):
@@ -537,14 +595,11 @@ def change_key(config, key=None):
             elif key and same_key(m[2]) == same_key(key):
                 taken = line.strip()
     if key is None:
-        print(ours[2][2] if ours else "No key yet. Set one with: lag-blackbox key Mod+F9")
-        return 0
+        return bool(ours), ours[2][2] if ours else "No key yet. Set one with: lag-blackbox key Mod+F9"
     if not re.fullmatch(r"[A-Za-z0-9_]+(\+[A-Za-z0-9_]+)*", key):
-        print("Write the key like this: Mod+F9 or Mod+Shift+B")
-        return 1
+        return False, "Write the key like this: Mod+F9 or Mod+Shift+B"
     if taken:
-        print(f"{key} is already used: {taken}")
-        return 1
+        return False, f"{key} is already used: {taken}"
     if ours:
         path, i, m = ours
         lines = texts[path].split("\n")
@@ -553,8 +608,7 @@ def change_key(config, key=None):
         path, i = next(((p, i) for p, t in texts.items() for i, line in enumerate(t.split("\n"))
                         if re.match(r"\s*binds\s*\{\s*$", line)), (None, 0))
         if not path:
-            print("No binds section found in the niri config.")
-            return 1
+            return False, "No binds section found in the niri config."
         lines = texts[path].split("\n")
         lines.insert(i + 1, f'    {key} {{ spawn "{os.path.abspath(__file__)}" "mark"; }}')
     with open(path, "w") as f:
@@ -567,10 +621,8 @@ def change_key(config, key=None):
     if problem:
         with open(path, "w") as f:
             f.write(texts[path])
-        print(f"niri did not accept {key}, so nothing was changed.\n{problem}")
-        return 1
-    print(f"{key} now opens the report.")
-    return 0
+        return False, f"niri did not accept {key}, so nothing was changed.\n{problem}"
+    return True, f"{key} now opens the report."
 
 
 def main(args):
@@ -579,8 +631,9 @@ def main(args):
     elif args == ["mark"]:
         return mark()
     elif args[:1] == ["key"] and len(args) <= 2:
-        home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
-        return change_key(os.environ.get("NIRI_CONFIG") or os.path.join(home, "niri", "config.kdl"), *args[1:])
+        ok, message = change_key(niri_config(), *args[1:])
+        print(message)
+        return 0 if ok else 1
     elif args == ["list"]:
         for i, path in enumerate(reports(), 1):
             print(f"{i:>3}  {os.path.basename(path)[:-5].replace('_', ' ')}  {printable(verdict(load(path))[0])}")
